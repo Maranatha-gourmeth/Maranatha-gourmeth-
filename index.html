@@ -23,11 +23,12 @@ const $=i=>document.getElementById(i),v=i=>$(i)?$(i).value.trim():'';
 const h=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const $$=n=>n==null?'por confirmar':'$'+n.toLocaleString('es-CO');
 const wa=(n,t)=>'https://wa.me/'+n+'?text='+encodeURIComponent(t);
-const cats=['Meriendas','Congelados','Eventos'];
+let cats=[];
 let P=[],A={},car={},cat='Meriendas',tab='pedidos',audio;
 
 async function cargar(){const r=await db.from('productos').select('*').order('id'),a=await db.from('ajustes').select('*').single();
- if(r.error){m.textContent='No se pudo cargar el menú: '+r.error.message;return false}P=r.data;A=a.data||{};return true}
+ if(r.error){m.textContent='No se pudo cargar el menú: '+r.error.message;return false}const k=await db.from('categorias').select('*').order('id');if(k.error){m.textContent='Falta ejecutar fase23.sql: '+k.error.message;return false}
+ cats=k.data.map(x=>x.nombre);if(!cats.includes(cat))cat=cats[0];P=r.data;A=a.data||{};return true}
 
 // CLIENTE
 function cliente(){m.innerHTML=`<div id="cats"></div><div id="list"></div>
@@ -42,9 +43,9 @@ function cliente(){m.innerHTML=`<div id="cats"></div><div id="list"></div>
  $('pago').onchange=$('tipo').onchange=info;$('send').onclick=enviar;pintar();info()}
 const abrir=s=>{$('caja').hidden=!s};
 function pon(id,n){car[id]=Math.min(5000,Math.max(0,parseInt(n)||0));pintar()}
-function pintar(){$('cats').innerHTML=cats.map(c=>`<button class="${c==cat?'on':''}" onclick="cat='${c}';pintar()">${c}</button>`).join('');
- $('list').innerHTML=P.filter(p=>p.activo&&p.categoria==cat).map(p=>`<article>${p.foto?`<img src="${h(p.foto)}" alt="">`:''}<h3>${h(p.nombre)}</h3><div>${h(p.descripcion)}</div><b>${$$(p.precio)}</b><button class="p mas" onclick="pon(${p.id},${(car[p.id]||0)+1})">+ Agregar${car[p.id]?' ('+car[p.id]+')':''}</button></article>`).join('');resumen()}
-const items=()=>P.filter(p=>car[p.id]>0).map(p=>({id:p.id,cant:car[p.id],nombre:p.nombre,precio:p.precio}));
+function pintar(){$('cats').innerHTML=cats.map(c=>`<button class="${c==cat?'on':''}" onclick="cat=cats[${cats.indexOf(c)}];pintar()">${h(c)}</button>`).join('');
+ $('list').innerHTML=P.filter(p=>p.activo&&p.categoria==cat).map(p=>`<article>${p.foto?`<img src="${h(p.foto)}" alt="">`:''}<h3>${h(p.nombre)}</h3><div>${h(p.descripcion)}</div><b>${$$(p.precio)}</b><button class="p mas" ${p.disponible?'':'disabled'} onclick="pon(${p.id},${(car[p.id]||0)+1})">${p.disponible?'+ Agregar'+(car[p.id]?' ('+car[p.id]+')':''):'Agotado'}</button></article>`).join('');resumen()}
+const items=()=>P.filter(p=>car[p.id]>0&&p.activo&&p.disponible).map(p=>({id:p.id,cant:car[p.id],nombre:p.nombre,precio:p.precio}));
 const total=s=>s.every(x=>x.precio!=null)?s.reduce((a,x)=>a+x.precio*x.cant,0):null;
 function resumen(){const s=items(),t=total(s),n=s.reduce((a,x)=>a+x.cant,0);
  $('fab').hidden=!n;$('fab').textContent=`🛒 Ver mi pedido (${n}) ${t==null?'':$$(t)}`;
@@ -63,23 +64,82 @@ async function enviar(){const d={};['tipo','fecha','nombre','celular','direccion
  const txt=`Hola Maranatha, hice el pedido #${r.data.id} (${d.tipo}).\n${d.items.map(x=>x.cant+' x '+x.nombre).join('\n')}\nTotal: ${$$(t)}\nPago: ${d.pago}`+(ev?`\nFecha: ${d.fecha.replace('T',' ')}\nAnticipo 50%: ${$$(t==null?null:Math.ceil(t/2))}`:'')+(comp?'\nAdjunto mi comprobante.':'');
  car={};m.innerHTML=`<h2>Pedido #${r.data.id} recibido</h2>${comp?`<div class="aviso">${ev?'Falta el anticipo del 50%: <b>'+$$(t==null?null:Math.ceil(t/2))+'</b>':'Total a transferir: <b>'+$$(t)+'</b>'}<br>Nequi: <b>${h(A.nequi||'por confirmar')}</b><br>Bre-B: <b>${h(A.breve||'por confirmar')}</b></div>`:''}<a class="btn p" href="${wa(WA,txt)}">${comp?'Enviar comprobante por WhatsApp':'Avisar por WhatsApp'}</a>`}
 
-// ADMINISTRADOR (dirección de la página + #admin)
+// ADMINISTRADOR
+let buscar='',sel=0,dia='',desde='',hasta='';
+const hoy=(d=0)=>new Date(Date.now()-new Date().getTimezoneOffset()*6e4-d*864e5).toISOString().slice(0,10);
+const num=i=>Number(v(i).replace(',','.'))||0;
+const q=async x=>{const r=await x;if(r.error){alert(r.error.code=='23503'?'No se puede eliminar porque está en uso. Desactívalo o quítalo primero.':r.error.message);return null}return r.data||[]};
+const inp=(id,val,ph,t='text')=>`<input id="${id}" type="${t}" value="${h(val)}" placeholder="${ph}">`;
+const lab=(txt,x)=>`<label>${txt}${x}</label>`;
+const z=x=>{$('z').innerHTML=x};
 async function admin(){const s=(await db.auth.getSession()).data.session;
- if(!s){m.innerHTML=`<h2>Administrador</h2><input id="mail" type="email" placeholder="Correo"><input id="clave" type="password" placeholder="Contraseña"><button class="p" id="in">Entrar</button>`;
-  $('in').onclick=async()=>{audio=new AudioContext();const r=await db.auth.signInWithPassword({email:v('mail'),password:v('clave')});if(r.error)alert(r.error.message);else{await cargar();admin()}};return}
- m.innerHTML=['pedidos','menú','pagos'].map(t=>`<button class="${t==tab?'on':''}" onclick="tab='${t}';admin()">${t}</button>`).join('')+'<div id="z"></div>';
- if(tab=='pedidos')pedidos();if(tab=='menú')menu();if(tab=='pagos'){$('z').innerHTML=`<label>Nequi<input id="nequi" value="${h(A.nequi)}"></label><label>Llave o link Bre-B<input id="breve" value="${h(A.breve)}"></label><button class="p" id="g">Guardar</button>`;
-  $('g').onclick=()=>ok(db.from('ajustes').update({nequi:v('nequi'),breve:v('breve')}).eq('id',1))}}
-async function ok(q){const r=await q;if(r.error)return alert(r.error.message);await cargar();alert('Guardado')}
-async function pedidos(){const r=await db.from('pedidos').select('*').order('id',{ascending:false}).limit(100);if(tab!='pedidos')return;
- if(r.error)return alert(r.error.message);
- $('z').innerHTML=r.data.map(o=>`<article><h3>#${o.id} ${h(o.tipo)} (${h(o.estado)})</h3>${h(o.nombre)}, ${h(o.celular)}<br>${h(o.direccion)} ${h(o.fecha_entrega?new Date(o.fecha_entrega).toLocaleString('es-CO'):'')}<br><b>${o.items.map(x=>x.cant+' × '+h(x.nombre)).join('<br>')}</b><br>${$$(o.total)}, ${h(o.pago)} ${o.billete?'(billete '+$$(o.billete)+')':''}<br>${h(o.nota)}<br>${['confirmado','preparando','entregado','cancelado'].map(e=>`<button onclick="estado(${o.id},'${e}')">${e}</button>`).join('')}<a class="btn p" href="${wa('57'+o.celular.replace(/\D/g,'').slice(-10),'Hola, te escribimos de Maranatha Gourmet por tu pedido #'+o.id)}" target="_blank">WhatsApp</a></article>`).join('')||'<p>Sin pedidos todavía.</p>'}
-async function estado(id,e){const r=await db.from('pedidos').update({estado:e}).eq('id',id);if(r.error)alert(r.error.message);pedidos()}
-function menu(){$('z').innerHTML=[...P,{id:0,nombre:'',descripcion:'',categoria:'Meriendas',precio:null,activo:true}].map(p=>`<article>${p.id?'':'<h3>Nuevo producto</h3>'}${p.foto?`<img src="${h(p.foto)}" alt="">`:''}<input id="n${p.id}" value="${h(p.nombre)}" placeholder="Nombre"><input id="d${p.id}" value="${h(p.descripcion)}" placeholder="Descripción"><input id="p${p.id}" type="number" value="${p.precio??''}" placeholder="Precio"><select id="c${p.id}">${cats.map(c=>`<option ${c==p.categoria?'selected':''}>${c}</option>`).join('')}</select><label><input type="checkbox" style="width:auto" id="a${p.id}" ${p.activo?'checked':''}> Visible</label><input type="file" accept="image/*" id="f${p.id}"><button class="p" onclick="guardar(${p.id})">Guardar</button></article>`).join('')}
-async function guardar(id){const d={nombre:v('n'+id),descripcion:v('d'+id),categoria:v('c'+id),precio:v('p'+id)?parseInt(v('p'+id)):null,activo:$('a'+id).checked};
+ if(!s){m.innerHTML=`<h2>Administrador</h2>${inp('mail','','Correo','email')}${inp('clave','','Contraseña','password')}<button class="p" id="in">Entrar</button>`;
+  $('in').onclick=async()=>{audio=audio||new AudioContext();if(await q(db.auth.signInWithPassword({email:v('mail'),password:v('clave')}))){await cargar();admin()}};return}
+ const T={pedidos,menú:menu,categorías,insumos,costos,tiendas,pagos};
+ m.innerHTML=Object.keys(T).map(t=>`<button class="${t==tab?'on':''}" onclick="tab='${t}';buscar='';admin()">${t}</button>`).join('')+'<div id="z"></div>';await T[tab]()}
+async function ok(x){if(await q(x)){const y=scrollY;await cargar();await admin();scrollTo(0,y)}}
+function borrar(t,campo,id){if(confirm('¿Eliminar definitivamente?'))ok(db.from(t).delete().eq(campo,id))}
+function pagos(){z(lab('Nequi',inp('nequi',A.nequi,''))+lab('Llave o link Bre-B',inp('breve',A.breve,''))+'<button class="p" id="g">Guardar</button>');
+ $('g').onclick=()=>ok(db.from('ajustes').update({nequi:v('nequi'),breve:v('breve')}).eq('id',1))}
+async function pedidos(){const d=await q(db.from('pedidos').select('*').order('id',{ascending:false}).limit(100));if(!d||tab!='pedidos')return;
+ z(d.map(o=>`<article><h3>#${o.id} ${h(o.tipo)} (${h(o.estado)})</h3>${h(o.nombre)}, ${h(o.celular)}<br>${h(o.direccion)} ${o.fecha_entrega?new Date(o.fecha_entrega).toLocaleString('es-CO'):''}<br><b>${o.items.map(x=>x.cant+' × '+h(x.nombre)).join('<br>')}</b><br>${$$(o.total)}, ${h(o.pago)} ${o.billete?'(billete '+$$(o.billete)+')':''}<br>${h(o.nota)}<br>${['confirmado','preparando','entregado','cancelado'].map(e=>`<button onclick="estado(${o.id},'${e}')">${e}</button>`).join('')}<a class="btn p" href="${wa('57'+o.celular.replace(/\D/g,'').slice(-10),'Hola, te escribimos de Maranatha Gourmet por tu pedido #'+o.id)}" target="_blank">WhatsApp</a></article>`).join('')||'<p>Sin pedidos todavía.</p>')}
+async function estado(id,e){await q(db.from('pedidos').update({estado:e}).eq('id',id));pedidos()}
+const check=(id,s,t)=>`<label><input type="checkbox" style="width:auto" id="${id}" ${s?'checked':''}> ${t}</label> `;
+function filtra(x){buscar=x.toLowerCase();document.querySelectorAll('[data-n]').forEach(e=>e.hidden=!e.dataset.n.includes(buscar))}
+const busca=()=>`<input placeholder="🔎 Buscar" value="${h(buscar)}" oninput="filtra(this.value)">`;
+function menu(){z(busca()+[{id:0,nombre:'',descripcion:'',categoria:cats[0],precio:null,activo:true,disponible:true},...P].map(p=>`<article ${p.id?`data-n="${h(p.nombre.toLowerCase())}"`:''}><details><summary>${p.id?h(p.nombre)+(p.activo?p.disponible?' ✅':' ⛔ agotado':' 🙈 oculto'):'➕ Nuevo producto'}</summary>${p.foto?`<img src="${h(p.foto)}" alt="">`:''}${inp('n'+p.id,p.nombre,'Nombre')}${inp('d'+p.id,p.descripcion,'Descripción')}${inp('p'+p.id,p.precio,'Precio','number')}<select id="c${p.id}">${cats.map(c=>`<option ${c==p.categoria?'selected':''}>${h(c)}</option>`).join('')}</select>${check('a'+p.id,p.activo,'Visible')}${check('s'+p.id,p.disponible,'Disponible')}<input type="file" accept="image/*" id="f${p.id}"><button class="p" onclick="guardar(${p.id})">Guardar</button>${p.id?`<button onclick="borrar('productos','id',${p.id})">Eliminar</button>`:''}</details></article>`).join(''));filtra(buscar)}
+async function guardar(id){const d={nombre:v('n'+id),descripcion:v('d'+id),categoria:v('c'+id),precio:v('p'+id)?Math.round(num('p'+id)):null,activo:$('a'+id).checked,disponible:$('s'+id).checked};
  if(!d.nombre)return alert('Falta el nombre');const f=$('f'+id).files[0];
  if(f){const n=Date.now()+'.'+f.name.split('.').pop(),u=await db.storage.from('fotos').upload(n,f);if(u.error)return alert(u.error.message);d.foto=db.storage.from('fotos').getPublicUrl(n).data.publicUrl}
- await ok(id?db.from('productos').update(d).eq('id',id):db.from('productos').insert(d));menu()}
+ ok(id?db.from('productos').update(d).eq('id',id):db.from('productos').insert(d))}
+async function categorías(){const d=await q(db.from('categorias').select('*').order('id'));if(!d)return;
+ z([...d,{id:0,nombre:''}].map(c=>`<article>${inp('k'+c.id,c.nombre,'Nueva categoría')}<button class="p" onclick="guardaCat(${c.id})">Guardar</button>${c.id?`<button onclick="borrar('categorias','id',${c.id})">Eliminar</button>`:''}</article>`).join(''))}
+function guardaCat(id){const d={nombre:v('k'+id)};if(d.nombre)ok(id?db.from('categorias').update(d).eq('id',id):db.from('categorias').insert(d))}
+async function insumos(){const d=await q(db.from('insumos').select('*').order('nombre'));if(!d)return;
+ z(busca()+[{id:0,nombre:'',unidad:'und',paquete:'',precio:'',activo:true},...d].map(i=>`<article ${i.id?`data-n="${h(i.nombre.toLowerCase())}"`:''}><details><summary>${i.id?`${h(i.nombre)}: ${$$(i.precio)} x ${i.paquete} ${h(i.unidad)} (${i.fecha})${i.activo?'':' ⛔'}`:'➕ Nuevo insumo o empaque'}</summary>${inp('in'+i.id,i.nombre,'Nombre')}${lab('Unidad de medida',`<select id="iu${i.id}">${['und','g','ml','m'].map(u=>`<option ${u==i.unidad?'selected':''}>${u}</option>`).join('')}</select>`)}${lab('Cuánto trae la compra (en esa unidad)',inp('iq'+i.id,i.paquete,'Ej: bulto de 50 kg = 50000','number'))}${lab('Precio pagado',inp('ip'+i.id,i.precio,'$','number'))}${check('ia'+i.id,i.activo,'Activo')}<br><button class="p" onclick="guardaIns(${i.id})">Guardar con fecha de hoy</button>${i.id?`<button onclick="borrar('insumos','id',${i.id})">✕ Eliminar</button>`:''}</details></article>`).join(''));filtra(buscar)}
+function guardaIns(id){const d={nombre:v('in'+id),unidad:v('iu'+id),paquete:num('iq'+id),precio:Math.round(num('ip'+id)),activo:$('ia'+id).checked,fecha:hoy()};
+ if(!d.nombre||!(d.paquete>0))return alert('Falta nombre o cantidad');ok(id?db.from('insumos').update(d).eq('id',id):db.from('insumos').insert(d))}
+async function costos(){const R=await Promise.all(['gastos','insumos','recetas','fichas','config'].map(t=>q(db.from(t).select('*'))));if(R.includes(null))return;
+ const [G,I,Re,F,[C]]=R;sel=P.some(p=>p.id==sel)?sel:(P[0]||{}).id;const p=P.find(x=>x.id==sel);
+ const mes=G.reduce((a,g)=>a+g.monto,0),fd=mes/C.dias;
+ let html=`<h2>Gastos fijos del mes: ${$$(mes)}</h2>${G.map(g=>`<div class="fila"><span>${h(g.nombre)} ${$$(g.monto)}</span><button onclick="borrar('gastos','id',${g.id})">✕</button></div>`).join('')}${inp('gn','','Gasto (arriendo, gas, sueldo…)')}${inp('gm','','Valor mensual','number')}<button id="gg">Añadir gasto</button>${lab('Días trabajados al mes',inp('cd',C.dias,'','number'))}${lab('Deditos (o equivalentes) vendidos al día',inp('cb',C.base,'','number'))}<button id="cg">Guardar</button><p>Fijo por dedito: <b>${$$(Math.round(fd/C.base))}</b></p>`;
+ if(p){const f=F.find(x=>x.producto_id==sel)||{rinde:1,equivale:1,devolucion:0,margen:30},L=Re.filter(r=>r.producto_id==sel).map(r=>({...r,i:I.find(i=>i.id==r.insumo_id)}));
+  const mat=L.reduce((a,r)=>a+r.i.precio/r.i.paquete*r.cantidad,0)/f.rinde,costo=mat/(1-f.devolucion/100)+fd/C.base*f.equivale,sug=Math.ceil(costo*(1+f.margen/100)/100)*100;
+  html+=`<h2>Receta</h2><select id="sp">${P.map(x=>`<option value="${x.id}" ${x.id==sel?'selected':''}>${h(x.nombre)}</option>`).join('')}</select>${lab('La receta rinde (unidades)',inp('fr',f.rinde,'','number'))}${lab('Cada unidad equivale a cuántos deditos',inp('fe',f.equivale,'','number'))}${lab('% de devolución',inp('fv',f.devolucion,'','number'))}${lab('% de ganancia sobre el costo',inp('fm',f.margen,'','number'))}<button id="fg">Guardar datos</button>
+  ${L.map(r=>`<div class="fila"><span>${h(r.i.nombre)}: ${r.cantidad} ${h(r.i.unidad)} = ${$$(Math.round(r.i.precio/r.i.paquete*r.cantidad))}</span><button onclick="quita(${r.insumo_id})">✕</button></div>`).join('')}
+  <input id="ri" list="li" placeholder="🔎 Buscar insumo"><datalist id="li">${I.filter(i=>i.activo).map(i=>`<option value="${h(i.nombre)} (${h(i.unidad)}) #${i.id}">`).join('')}</datalist>${inp('rc','','Cantidad usada en toda la receta','number')}<button id="rg">Añadir a la receta</button>
+  <div class="aviso">${L.length?`Costo por unidad: <b>${$$(Math.round(costo))}</b><br>Precio sugerido: <b>${$$(sug)}</b><br>${p.precio!=null?`Precio actual ${$$(p.precio)}: ${p.precio>=costo?'ganas':'PIERDES'} ${$$(Math.abs(Math.round(p.precio-costo)))}`:''}<br><button id="us">Usar precio sugerido en el menú</button>`:'Añade insumos para calcular el costo.'}</div>`}
+ z(html);
+ $('gg').onclick=()=>v('gn')&&ok(db.from('gastos').insert({nombre:v('gn'),monto:Math.round(num('gm'))}));
+ $('cg').onclick=()=>ok(db.from('config').update({dias:num('cd'),base:num('cb')}).eq('id',1));
+ if(!p)return;$('sp').onchange=()=>{sel=+$('sp').value;costos()};
+ $('fg').onclick=()=>ok(db.from('fichas').upsert({producto_id:sel,rinde:num('fr'),equivale:num('fe'),devolucion:num('fv'),margen:num('fm')}));
+ $('rg').onclick=()=>{const id=+v('ri').split('#').pop();if(!id||!(num('rc')>0))return alert('Elige el insumo de la lista y la cantidad');ok(db.from('recetas').upsert({producto_id:sel,insumo_id:id,cantidad:num('rc')}))};
+ if($('us'))$('us').onclick=()=>{const c=$('z').querySelector('.aviso b:nth-of-type(2)').textContent.replace(/\D/g,'');ok(db.from('productos').update({precio:+c}).eq('id',sel))}}
+function quita(i){ok(db.from('recetas').delete().eq('producto_id',sel).eq('insumo_id',i))}
+async function tiendas(){dia=dia||hoy();desde=desde||hoy(29);hasta=hasta||hoy();
+ const T=await q(db.from('tiendas').select('*').order('nombre')),R=await q(db.from('repartos').select('*').eq('fecha',dia)),W=await q(db.from('repartos').select('*').gte('fecha',hoy(13)).lte('fecha',hoy()).limit(1000));if(!T||!R||!W)return;
+ const s=R.reduce((a,r)=>{const n=r.dejados-r.devueltos;return[a[0]+r.dejados,a[1]+r.devueltos,a[2]+n,a[3]+n*r.precio]},[0,0,0,0]);
+ const rank=T.filter(t=>t.activa).map(t=>{const x=W.filter(r=>r.tienda_id==t.id),ven=l=>l.reduce((a,r)=>a+r.dejados-r.devueltos,0),n=x.filter(r=>r.fecha>hoy(7)),a=x.filter(r=>r.fecha<=hoy(7)),dej=n.reduce((a,r)=>a+r.dejados,0);
+  const est=!n.length||!a.length?'sin datos suficientes':ven(n)>ven(a)*1.05?'📈 mejoró':ven(n)<ven(a)*.95?'📉 bajó':'➡️ se mantiene';
+  return{t,v:ven(n),d:dej?Math.round(n.reduce((a,r)=>a+r.devueltos,0)*100/dej):0,est}}).sort((a,b)=>b.v-a.v);
+ z(`<h2>Reparto diario</h2>${inp('fd',dia,'','date')}<div class="aviso">Dejados ${s[0]} · Devueltos ${s[1]} · Vendidos <b>${s[2]}</b><br>Venta: <b>${$$(s[3])}</b></div>${busca()}
+ ${T.map(t=>{const r=R.find(x=>x.tienda_id==t.id);if(!t.activa&&!r)return'';return`<article data-n="${h(t.nombre.toLowerCase())}"><h3>${h(t.nombre)}</h3>${lab('Dejados',inp('rd'+t.id,r?.dejados,'','number'))}${lab('Devueltos',inp('rv'+t.id,r?.devueltos,'','number'))}${lab('Precio por dedito',inp('rp'+t.id,r?.precio??t.precio,'','number'))}${r?`<b>Vendió ${r.dejados-r.devueltos} = ${$$((r.dejados-r.devueltos)*r.precio)}</b><br>`:''}<button class="p" onclick="reparte(${t.id})">Guardar</button></article>`}).join('')}
+ <h2>Ranking (últimos 7 días)</h2>${rank.map((x,i)=>`<div class="fila"><span>${i+1}. ${h(x.t.nombre)}: ${x.v} vendidos, ${x.d}% devuelto, ${x.est}${x.d>30?' ⚠️ revisar':''}</span></div>`).join('')}
+ <h2>Exportar a Excel</h2>${lab('Desde',inp('xa',desde,'','date'))}${lab('Hasta',inp('xb',hasta,'','date'))}<button class="p" onclick="exporta(0)">Reparto a tiendas</button><button class="p" onclick="exporta(1)">Pedidos de la app</button>
+ <h2>Tiendas y colegios</h2>${[...T,{id:0,nombre:'',precio:1000,activa:true}].map(t=>`<details><summary>${t.id?h(t.nombre)+(t.activa?'':' ⛔'):'➕ Nueva tienda o colegio'}</summary>${inp('tn'+t.id,t.nombre,'Nombre')}${inp('tp'+t.id,t.precio,'Precio','number')}${check('ta'+t.id,t.activa,'Activa')}<br><button class="p" onclick="guardaTi(${t.id})">Guardar</button>${t.id?`<button onclick="borrar('tiendas','id',${t.id})">Eliminar</button>`:''}</details>`).join('')}`);
+ filtra(buscar);$('fd').onchange=()=>{dia=v('fd');tiendas()};$('xa').onchange=()=>desde=v('xa');$('xb').onchange=()=>hasta=v('xb')}
+function reparte(id){const d={fecha:dia,tienda_id:id,dejados:Math.round(num('rd'+id)),devueltos:Math.round(num('rv'+id)),precio:Math.round(num('rp'+id))};
+ if(d.devueltos>d.dejados)return alert('No pueden devolver más de lo que dejaste');ok(db.from('repartos').upsert(d))}
+function guardaTi(id){const d={nombre:v('tn'+id),precio:Math.round(num('tp'+id)),activa:$('ta'+id).checked};if(d.nombre)ok(id?db.from('tiendas').update(d).eq('id',id):db.from('tiendas').insert(d))}
+async function exporta(tipo){let F;
+ if(tipo){const d=await q(db.from('pedidos').select('*').gte('creado',desde+'T00:00:00-05:00').lte('creado',hasta+'T23:59:59-05:00').order('id').limit(1000));if(!d)return;
+  F=[['Pedido','Fecha','Tipo','Cliente','Productos','Total','Pago','Estado'],...d.map(o=>[o.id,new Date(o.creado).toLocaleString('es-CO'),o.tipo,o.nombre,o.items.map(x=>x.cant+' x '+x.nombre).join(', '),o.total,o.pago,o.estado])]}
+ else{const d=await q(db.from('repartos').select('*,tiendas(nombre)').gte('fecha',desde).lte('fecha',hasta).order('fecha').limit(1000));if(!d)return;
+  F=[['Fecha','Tienda','Dejados','Devueltos','Vendidos','Precio','Venta'],...d.map(r=>[r.fecha,r.tiendas.nombre,r.dejados,r.devueltos,r.dejados-r.devueltos,r.precio,(r.dejados-r.devueltos)*r.precio])]}
+ if(F.length>1000)alert('Hay demasiados registros: exporta un rango más corto.');
+ const csv='\ufeff'+F.map(f=>f.map(c=>{let s=String(c??'');if(/^[=+\-@]/.test(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'}).join(';')).join('\r\n');
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download=(tipo?'pedidos_':'reparto_')+desde+'_'+hasta+'.csv';a.click()}
 addEventListener('click',()=>{audio=audio||new AudioContext()},{once:true});
 db.channel('p').on('postgres_changes',{event:'INSERT',schema:'public',table:'pedidos'},()=>{if(audio){const o=audio.createOscillator();o.connect(audio.destination);o.start();o.stop(audio.currentTime+.6)}if(location.hash=='#admin'&&tab=='pedidos')pedidos()}).subscribe();
 db.auth.onAuthStateChange((e)=>{if(e=='SIGNED_IN')db.realtime.setAuth()});
